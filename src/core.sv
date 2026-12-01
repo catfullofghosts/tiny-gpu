@@ -10,17 +10,20 @@ module core #(
     parameter DATA_MEM_DATA_BITS = 8,
     parameter PROGRAM_MEM_ADDR_BITS = 8,
     parameter PROGRAM_MEM_DATA_BITS = 20,
-    parameter THREADS_PER_BLOCK = 4
+    parameter THREADS_PER_BLOCK = 4,
+    parameter BLOCK_ID_BITS = 8,
+    parameter INSTR_CACHE_LINES = 16
 ) (
     input wire clk,
     input wire reset,
+    input wire icache_flush,   // invalidate the instruction cache
 
     // Kernel Execution
     input wire start,
     output wire done,
 
     // Block Metadata
-    input wire [7:0] block_id,
+    input wire [BLOCK_ID_BITS-1:0] block_id,
     input wire [$clog2(THREADS_PER_BLOCK):0] thread_count,
 
     // Program Memory
@@ -41,26 +44,30 @@ module core #(
 );
     // State
     reg [2:0] core_state;
-    reg [2:0] fetcher_state;
+    wire fetch_ready;
     reg [PROGRAM_MEM_DATA_BITS-1:0] instruction;
 
     // Intermediate Signals
-    reg [7:0] current_pc;
-    wire [7:0] next_pc[THREADS_PER_BLOCK-1:0];
-    reg [7:0] rs[THREADS_PER_BLOCK-1:0];
-    reg [7:0] rt[THREADS_PER_BLOCK-1:0];
+    localparam IMM_BITS = PROGRAM_MEM_DATA_BITS - 12;
+    reg [PROGRAM_MEM_ADDR_BITS-1:0] current_pc;
+    wire [PROGRAM_MEM_ADDR_BITS-1:0] next_pc[THREADS_PER_BLOCK-1:0];
+    reg [DATA_MEM_DATA_BITS-1:0] rs[THREADS_PER_BLOCK-1:0];
+    reg [DATA_MEM_DATA_BITS-1:0] rt[THREADS_PER_BLOCK-1:0];
     reg [2:0] nzp_val[THREADS_PER_BLOCK-1:0]; // per-thread NZP flags
-    reg [7:0] rd_val[THREADS_PER_BLOCK-1:0]; // current value of Rd (accumulator for MAC)
+    reg [DATA_MEM_DATA_BITS-1:0] rd_val[THREADS_PER_BLOCK-1:0]; // current value of Rd (accumulator for MAC)
     reg [1:0] lsu_state[THREADS_PER_BLOCK-1:0];
-    reg [7:0] lsu_out[THREADS_PER_BLOCK-1:0];
-    wire [7:0] alu_out[THREADS_PER_BLOCK-1:0];
+    reg [DATA_MEM_DATA_BITS-1:0] lsu_out[THREADS_PER_BLOCK-1:0];
+    wire [DATA_MEM_DATA_BITS-1:0] alu_out[THREADS_PER_BLOCK-1:0];
     
     // Decoded Instruction Signals
     reg [3:0] decoded_rd_address;
     reg [3:0] decoded_rs_address;
     reg [3:0] decoded_rt_address;
     reg [2:0] decoded_nzp;
-    reg [7:0] decoded_immediate;
+    reg [IMM_BITS-1:0] decoded_immediate;
+    // Immediate sign-extended (or truncated) to the datapath width for CONST
+    wire signed [IMM_BITS-1:0] decoded_immediate_signed = decoded_immediate;
+    wire [DATA_MEM_DATA_BITS-1:0] decoded_immediate_ext = decoded_immediate_signed;
 
     // Decoded Control Signals
     reg decoded_reg_write_enable;           // Enable writing to a register
@@ -77,25 +84,27 @@ module core #(
     // Fetcher
     fetcher #(
         .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
-        .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS)
+        .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
+        .CACHE_LINES(INSTR_CACHE_LINES)
     ) fetcher_instance (
         .clk(clk),
         .reset(reset),
+        .cache_flush(icache_flush),
         .core_state(core_state),
         .current_pc(current_pc),
         .mem_read_valid(program_mem_read_valid),
         .mem_read_address(program_mem_read_address),
         .mem_read_ready(program_mem_read_ready),
         .mem_read_data(program_mem_read_data),
-        .fetcher_state(fetcher_state),
+        .fetcher_state(),
+        .fetch_ready(fetch_ready),
         .instruction(instruction) 
     );
 
     // Decoder
-    decoder decoder_instance (
-        .clk(clk),
-        .reset(reset),
-        .core_state(core_state),
+    decoder #(
+        .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS)
+    ) decoder_instance (
         .instruction(instruction),
         .decoded_rd_address(decoded_rd_address),
         .decoded_rs_address(decoded_rs_address),
@@ -116,12 +125,13 @@ module core #(
 
     // Scheduler
     scheduler #(
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+        .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS)
     ) scheduler_instance (
         .clk(clk),
         .reset(reset),
         .start(start),
-        .fetcher_state(fetcher_state),
+        .fetch_ready(fetch_ready),
         .core_state(core_state),
         .decoded_mem_read_enable(decoded_mem_read_enable),
         .decoded_mem_write_enable(decoded_mem_write_enable),
@@ -137,11 +147,9 @@ module core #(
     generate
         for (i = 0; i < THREADS_PER_BLOCK; i = i + 1) begin : threads
             // ALU
-            alu alu_instance (
-                .clk(clk),
-                .reset(reset),
-                .enable(i < thread_count),
-                .core_state(core_state),
+            alu #(
+                .DATA_BITS(DATA_MEM_DATA_BITS)
+            ) alu_instance (
                 .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux),
                 .decoded_alu_output_mux(decoded_alu_output_mux),
                 .decoded_alu_use_imm(decoded_alu_use_imm),
@@ -155,7 +163,10 @@ module core #(
             );
 
             // LSU
-            lsu lsu_instance (
+            lsu #(
+                .ADDR_BITS(DATA_MEM_ADDR_BITS),
+                .DATA_BITS(DATA_MEM_DATA_BITS)
+            ) lsu_instance (
                 .clk(clk),
                 .reset(reset),
                 .enable(i < thread_count),
@@ -180,7 +191,8 @@ module core #(
             registers #(
                 .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
                 .THREAD_ID(i),
-                .DATA_BITS(DATA_MEM_DATA_BITS)
+                .DATA_BITS(DATA_MEM_DATA_BITS),
+                .BLOCK_ID_BITS(BLOCK_ID_BITS)
             ) register_instance (
                 .clk(clk),
                 .reset(reset),
@@ -192,7 +204,7 @@ module core #(
                 .decoded_rd_address(decoded_rd_address),
                 .decoded_rs_address(decoded_rs_address),
                 .decoded_rt_address(decoded_rt_address),
-                .decoded_immediate(decoded_immediate),
+                .decoded_immediate(decoded_immediate_ext),
                 .alu_out(alu_out[i]),
                 .lsu_out(lsu_out[i]),
                 .rs(rs[i]),
@@ -203,7 +215,8 @@ module core #(
             // Program Counter
             pc #(
                 .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
-                .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS)
+                .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
+                .IMM_BITS(IMM_BITS)
             ) pc_instance (
                 .clk(clk),
                 .reset(reset),

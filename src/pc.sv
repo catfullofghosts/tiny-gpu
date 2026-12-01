@@ -9,7 +9,8 @@
 //   initiate the BRnzp instruction for branching
 module pc #(
     parameter DATA_MEM_DATA_BITS = 8,
-    parameter PROGRAM_MEM_ADDR_BITS = 8
+    parameter PROGRAM_MEM_ADDR_BITS = 8,
+    parameter IMM_BITS = 8
 ) (
     input wire clk,
     input wire reset,
@@ -20,7 +21,7 @@ module pc #(
 
     // Control Signals
     input reg [2:0] decoded_nzp,
-    input reg [DATA_MEM_DATA_BITS-1:0] decoded_immediate,
+    input reg [IMM_BITS-1:0] decoded_immediate,   // branch target (truncated to the PC width)
     input reg decoded_nzp_write_enable,
     input reg decoded_pc_mux, 
 
@@ -37,36 +38,22 @@ module pc #(
     reg [2:0] nzp;
     assign nzp_out = nzp;
 
+    // Next PC is combinational: the branch target when a BRnzp matches the flags set by an
+    // earlier CMP, otherwise PC + 1. The scheduler latches it at the end of EXECUTE.
+    always @* begin
+        if (decoded_pc_mux && ((nzp & decoded_nzp) != 3'b0))
+            next_pc = decoded_immediate;
+        else
+            next_pc = current_pc + 1;
+    end
+
     always @(posedge clk) begin
         if (reset) begin
             nzp <= 3'b0;
-            next_pc <= 0;
         end else if (enable) begin
-            // Update PC when core_state = EXECUTE
-            if (core_state == 3'b101) begin 
-                if (decoded_pc_mux == 1) begin 
-                    if (((nzp & decoded_nzp) != 3'b0)) begin 
-                        // On BRnzp instruction, branch to immediate if NZP case matches previous CMP
-                        next_pc <= decoded_immediate;
-                    end else begin 
-                        // Otherwise, just update to PC + 1 (next line)
-                        next_pc <= current_pc + 1;
-                    end
-                end else begin 
-                    // By default update to PC + 1 (next line)
-                    next_pc <= current_pc + 1;
-                end
-            end   
-
-            // Store NZP when core_state = UPDATE   
-            if (core_state == 3'b110) begin 
-                // Write to NZP register on CMP instruction
-                if (decoded_nzp_write_enable) begin
-                    nzp[2] <= alu_out[2];
-                    nzp[1] <= alu_out[1];
-                    nzp[0] <= alu_out[0];
-                end
-            end      
+            // Write the NZP flags at the end of EXECUTE on a CMP instruction
+            if (core_state == 3'b101 && decoded_nzp_write_enable)
+                nzp <= alu_out[2:0];
         end
     end
 

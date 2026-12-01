@@ -2,18 +2,24 @@
 `timescale 1ns/1ns
 
 // INSTRUCTION FETCHER
-// > Retrieves the instruction at the current PC from global data memory
-// > Each core has it's own fetcher
+// > Retrieves the instruction at the current PC
+// > Each core has it's own fetcher with a small direct-mapped instruction cache (one
+//   instruction per line). A hit is served in the same cycle the core enters FETCH; a miss
+//   goes to program memory and fills the line.
+// > The cache keeps its contents across core resets (the core is reset between blocks), and is
+//   invalidated only by cache_flush (GPU reset / new kernel launch via the DCR).
 module fetcher #(
     parameter PROGRAM_MEM_ADDR_BITS = 8,
-    parameter PROGRAM_MEM_DATA_BITS = 20
+    parameter PROGRAM_MEM_DATA_BITS = 20,
+    parameter CACHE_LINES = 32            // number of cache lines (power of 2)
 ) (
     input wire clk,
     input wire reset,
+    input wire cache_flush,
     
     // Execution State
     input reg [2:0] core_state,
-    input reg [7:0] current_pc,
+    input reg [PROGRAM_MEM_ADDR_BITS-1:0] current_pc,
 
     // Program Memory
     output reg mem_read_valid,
@@ -23,12 +29,28 @@ module fetcher #(
 
     // Fetcher Output
     output reg [2:0] fetcher_state,
+    output wire fetch_ready,      // instruction for current_pc is (or is becoming) available
     output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction
 );
     localparam IDLE = 3'b000, 
         FETCHING = 3'b001, 
         FETCHED = 3'b010;
-    
+
+    localparam IDX_BITS = $clog2(CACHE_LINES);
+    localparam TAG_BITS = (PROGRAM_MEM_ADDR_BITS > IDX_BITS) ? PROGRAM_MEM_ADDR_BITS - IDX_BITS : 1;
+
+    reg [PROGRAM_MEM_DATA_BITS-1:0] cache_data [CACHE_LINES-1:0];
+    reg [TAG_BITS-1:0] cache_tag [CACHE_LINES-1:0];
+    reg [CACHE_LINES-1:0] cache_valid;
+    initial cache_valid = 0;
+
+    wire [31:0] index = current_pc % CACHE_LINES;
+    wire [TAG_BITS-1:0] tag = current_pc / CACHE_LINES;
+    wire hit = cache_valid[index] && (cache_tag[index] == tag);
+
+    // The scheduler can leave FETCH when we hit in the cache, or once a miss has been filled
+    assign fetch_ready = (fetcher_state == IDLE && hit) || (fetcher_state == FETCHED);
+
     always @(posedge clk) begin
         if (reset) begin
             fetcher_state <= IDLE;
@@ -40,9 +62,13 @@ module fetcher #(
                 IDLE: begin
                     // Start fetching when core_state = FETCH
                     if (core_state == 3'b001) begin
-                        fetcher_state <= FETCHING;
-                        mem_read_valid <= 1;
-                        mem_read_address <= current_pc;
+                        if (hit) begin
+                            instruction <= cache_data[index];   // 1-cycle fetch
+                        end else begin
+                            fetcher_state <= FETCHING;
+                            mem_read_valid <= 1;
+                            mem_read_address <= current_pc;
+                        end
                     end
                 end
                 FETCHING: begin
@@ -51,15 +77,21 @@ module fetcher #(
                         fetcher_state <= FETCHED;
                         instruction <= mem_read_data; // Store the instruction when received
                         mem_read_valid <= 0;
+                        cache_data[index] <= mem_read_data;
+                        cache_tag[index] <= tag;
+                        cache_valid[index] <= 1;
                     end
                 end
                 FETCHED: begin
-                    // Reset when core_state = DECODE
-                    if (core_state == 3'b010) begin 
+                    // Back to IDLE once the core has moved on to REQUEST
+                    if (core_state == 3'b011) begin 
                         fetcher_state <= IDLE;
                     end
                 end
             endcase
         end
+
+        // Invalidate last so it wins over a fill on the same edge
+        if (cache_flush) cache_valid <= 0;
     end
 endmodule

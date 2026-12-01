@@ -15,7 +15,9 @@ module gpu #(
     parameter PROGRAM_MEM_DATA_BITS = 20,    // Number of bits in program memory value (20 bit instruction)
     parameter PROGRAM_MEM_NUM_CHANNELS = 1,  // Number of concurrent channels for sending requests to program memory
     parameter NUM_CORES = 2,                 // Number of cores to include in this GPU
-    parameter THREADS_PER_BLOCK = 4          // Number of threads to handle per block (determines the compute resources of each core)
+    parameter THREADS_PER_BLOCK = 8,         // Number of threads to handle per block (determines the compute resources of each core)
+    parameter THREAD_COUNT_BITS = 8,         // Width of the thread count register / block index (max threads = 2^bits - 1)
+    parameter INSTR_CACHE_LINES = 32         // Per-core instruction cache size (power of 2); flushed on reset / DCR write
 ) (
     input wire clk,
     input wire reset,
@@ -26,7 +28,7 @@ module gpu #(
 
     // Device Control Register
     input wire device_control_write_enable,
-    input wire [7:0] device_control_data,
+    input wire [THREAD_COUNT_BITS-1:0] device_control_data,
 
     // Program Memory
     output wire [PROGRAM_MEM_NUM_CHANNELS-1:0] program_mem_read_valid,
@@ -45,13 +47,13 @@ module gpu #(
     input wire [DATA_MEM_NUM_CHANNELS-1:0] data_mem_write_ready
 );
     // Control
-    wire [7:0] thread_count;
+    wire [THREAD_COUNT_BITS-1:0] thread_count;
 
     // Compute Core State
     reg [NUM_CORES-1:0] core_start;
     reg [NUM_CORES-1:0] core_reset;
     reg [NUM_CORES-1:0] core_done;
-    reg [7:0] core_block_id [NUM_CORES-1:0];
+    reg [THREAD_COUNT_BITS-1:0] core_block_id [NUM_CORES-1:0];
     reg [$clog2(THREADS_PER_BLOCK):0] core_thread_count [NUM_CORES-1:0];
 
     // LSU <> Data Memory Controller Channels
@@ -73,7 +75,9 @@ module gpu #(
     reg [PROGRAM_MEM_DATA_BITS-1:0] fetcher_read_data [NUM_FETCHERS-1:0];
     
     // Device Control Register
-    dcr dcr_instance (
+    dcr #(
+        .THREAD_COUNT_BITS(THREAD_COUNT_BITS)
+    ) dcr_instance (
         .clk(clk),
         .reset(reset),
 
@@ -136,7 +140,8 @@ module gpu #(
     // Dispatcher
     dispatch #(
         .NUM_CORES(NUM_CORES),
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+        .THREAD_COUNT_BITS(THREAD_COUNT_BITS)
     ) dispatch_instance (
         .clk(clk),
         .reset(reset),
@@ -165,21 +170,23 @@ module gpu #(
             reg [DATA_MEM_DATA_BITS-1:0] core_lsu_write_data [THREADS_PER_BLOCK-1:0];
             reg [THREADS_PER_BLOCK-1:0] core_lsu_write_ready;
 
-            // Pass through signals between LSUs and data memory controller
+            // Pass through signals between LSUs and data memory controller. These are plain
+            // wires (no register stage): the LSU outputs and the controller outputs are already
+            // registered, and an extra stage in each direction cost 2 cycles per memory access.
             genvar j;
             for (j = 0; j < THREADS_PER_BLOCK; j = j + 1) begin
                 localparam lsu_index = i * THREADS_PER_BLOCK + j;
-                always @(posedge clk) begin 
-                    lsu_read_valid[lsu_index] <= core_lsu_read_valid[j];
-                    lsu_read_address[lsu_index] <= core_lsu_read_address[j];
+                always @* begin 
+                    lsu_read_valid[lsu_index] = core_lsu_read_valid[j];
+                    lsu_read_address[lsu_index] = core_lsu_read_address[j];
 
-                    lsu_write_valid[lsu_index] <= core_lsu_write_valid[j];
-                    lsu_write_address[lsu_index] <= core_lsu_write_address[j];
-                    lsu_write_data[lsu_index] <= core_lsu_write_data[j];
+                    lsu_write_valid[lsu_index] = core_lsu_write_valid[j];
+                    lsu_write_address[lsu_index] = core_lsu_write_address[j];
+                    lsu_write_data[lsu_index] = core_lsu_write_data[j];
                     
-                    core_lsu_read_ready[j] <= lsu_read_ready[lsu_index];
-                    core_lsu_read_data[j] <= lsu_read_data[lsu_index];
-                    core_lsu_write_ready[j] <= lsu_write_ready[lsu_index];
+                    core_lsu_read_ready[j] = lsu_read_ready[lsu_index];
+                    core_lsu_read_data[j] = lsu_read_data[lsu_index];
+                    core_lsu_write_ready[j] = lsu_write_ready[lsu_index];
                 end
             end
 
@@ -189,10 +196,13 @@ module gpu #(
                 .DATA_MEM_DATA_BITS(DATA_MEM_DATA_BITS),
                 .PROGRAM_MEM_ADDR_BITS(PROGRAM_MEM_ADDR_BITS),
                 .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
-                .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
+                .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+                .BLOCK_ID_BITS(THREAD_COUNT_BITS),
+                .INSTR_CACHE_LINES(INSTR_CACHE_LINES)
             ) core_instance (
                 .clk(clk),
                 .reset(core_reset[i]),
+                .icache_flush(reset | device_control_write_enable),
                 .start(core_start[i]),
                 .done(core_done[i]),
                 .block_id(core_block_id[i]),

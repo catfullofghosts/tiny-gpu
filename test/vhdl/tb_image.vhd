@@ -13,8 +13,14 @@ library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 use std.env.all;
+use std.textio.all;
 
-entity tb_image is end entity;
+entity tb_image is
+    generic (
+        MEM_LAT  : natural := 0;   -- data memory latency in clocks (0 = combinational ack)
+        PROG_LAT : natural := 0);  -- program memory latency in clocks (0 = combinational ack)
+end entity;
+
 
 architecture sim of tb_image is
     constant D_CH : natural := 8;
@@ -120,7 +126,7 @@ architecture sim of tb_image is
     signal d_wdata  : std_logic_vector(D_CH*DW-1 downto 0);
     signal d_wready : std_logic_vector(D_CH-1 downto 0) := (others => '0');
 
-    signal data_mem : mem8_t := init_data;   -- driven only by data_wr_p
+    signal data_mem : mem8_t := init_data;   -- driven only by the data memory model
 begin
     clk <= not clk after 5 ns;
 
@@ -128,7 +134,7 @@ begin
         generic map (
             DATA_MEM_ADDR_BITS => ADDR, DATA_MEM_DATA_BITS => DW, DATA_MEM_NUM_CHANNELS => D_CH,
             PROGRAM_MEM_ADDR_BITS => ADDR, PROGRAM_MEM_DATA_BITS => PW, PROGRAM_MEM_NUM_CHANNELS => P_CH,
-            NUM_CORES => 2, THREADS_PER_BLOCK => 8)
+            NUM_CORES => 1, THREADS_PER_BLOCK => 8)
         port map (
             clk => clk, reset => reset, start => start, done => done,
             device_control_write_enable => dcr_we, device_control_data => dcr_dat,
@@ -139,47 +145,118 @@ begin
             data_mem_write_valid => d_wvalid, data_mem_write_address => d_waddr,
             data_mem_write_data => d_wdata, data_mem_write_ready => d_wready);
 
-    -- Program memory: asynchronous read
-    prog_mem_p : process (p_rvalid, p_raddr)
-        variable a : natural;
-    begin
-        for i in 0 to P_CH-1 loop
-            p_rready(i) <= p_rvalid(i);
-            a := to_integer(unsigned(p_raddr((i+1)*ADDR-1 downto i*ADDR)));
-            if p_rvalid(i) = '1' and a < PROG'length then
-                p_rdata((i+1)*PW-1 downto i*PW) <= PROG(a);
-            else
-                p_rdata((i+1)*PW-1 downto i*PW) <= (others => '0');
-            end if;
-        end loop;
-    end process;
-
-    -- Data memory: asynchronous read/ack, writes on the clock edge
-    data_rd_p : process (d_rvalid, d_raddr, d_wvalid, data_mem)
-    begin
-        for i in 0 to D_CH-1 loop
-            d_rready(i) <= d_rvalid(i);
-            d_wready(i) <= d_wvalid(i);
-            if d_rvalid(i) = '1' then
-                d_rdata((i+1)*DW-1 downto i*DW) <= std_logic_vector(
-                    data_mem(to_integer(unsigned(d_raddr((i+1)*ADDR-1 downto i*ADDR)))));
-            else
-                d_rdata((i+1)*DW-1 downto i*DW) <= (others => '0');
-            end if;
-        end loop;
-    end process;
-
-    data_wr_p : process (clk)
-    begin
-        if rising_edge(clk) then
-            for i in 0 to D_CH-1 loop
-                if d_wvalid(i) = '1' then
-                    data_mem(to_integer(unsigned(d_waddr((i+1)*ADDR-1 downto i*ADDR)))) <=
-                        unsigned(d_wdata((i+1)*DW-1 downto i*DW));
+    -- Memory models. With latency 0 the acks are combinational (ideal memory). With latency N
+    -- the ack/data appear N clocks after the request is first seen and stay up until it drops.
+    g_prog0 : if PROG_LAT = 0 generate
+        prog_mem_p : process (p_rvalid, p_raddr)
+            variable a : natural;
+        begin
+            for i in 0 to P_CH-1 loop
+                p_rready(i) <= p_rvalid(i);
+                a := to_integer(unsigned(p_raddr((i+1)*ADDR-1 downto i*ADDR)));
+                if p_rvalid(i) = '1' and a < PROG'length then
+                    p_rdata((i+1)*PW-1 downto i*PW) <= PROG(a);
+                else
+                    p_rdata((i+1)*PW-1 downto i*PW) <= (others => '0');
                 end if;
             end loop;
-        end if;
-    end process;
+        end process;
+    end generate;
+
+    g_progN : if PROG_LAT > 0 generate
+        prog_mem_p : process (clk)
+            type cnt_t is array (0 to P_CH-1) of natural;
+            variable cnt : cnt_t := (others => 0);
+            variable a : natural;
+        begin
+            if rising_edge(clk) then
+                for i in 0 to P_CH-1 loop
+                    p_rready(i) <= '0';
+                    p_rdata((i+1)*PW-1 downto i*PW) <= (others => '0');
+                    if p_rvalid(i) = '1' then
+                        if cnt(i) >= PROG_LAT then
+                            a := to_integer(unsigned(p_raddr((i+1)*ADDR-1 downto i*ADDR)));
+                            p_rready(i) <= '1';
+                            if a < PROG'length then p_rdata((i+1)*PW-1 downto i*PW) <= PROG(a); end if;
+                        else
+                            cnt(i) := cnt(i) + 1;
+                        end if;
+                    else
+                        cnt(i) := 0;
+                    end if;
+                end loop;
+            end if;
+        end process;
+    end generate;
+
+    g_data0 : if MEM_LAT = 0 generate
+        -- Data memory: asynchronous read/ack, writes on the clock edge
+        data_rd_p : process (d_rvalid, d_raddr, d_wvalid, data_mem)
+        begin
+            for i in 0 to D_CH-1 loop
+                d_rready(i) <= d_rvalid(i);
+                d_wready(i) <= d_wvalid(i);
+                if d_rvalid(i) = '1' then
+                    d_rdata((i+1)*DW-1 downto i*DW) <= std_logic_vector(
+                        data_mem(to_integer(unsigned(d_raddr((i+1)*ADDR-1 downto i*ADDR)))));
+                else
+                    d_rdata((i+1)*DW-1 downto i*DW) <= (others => '0');
+                end if;
+            end loop;
+        end process;
+
+        data_wr_p : process (clk)
+        begin
+            if rising_edge(clk) then
+                for i in 0 to D_CH-1 loop
+                    if d_wvalid(i) = '1' then
+                        data_mem(to_integer(unsigned(d_waddr((i+1)*ADDR-1 downto i*ADDR)))) <=
+                            unsigned(d_wdata((i+1)*DW-1 downto i*DW));
+                    end if;
+                end loop;
+            end if;
+        end process;
+    end generate;
+
+    g_dataN : if MEM_LAT > 0 generate
+        data_p : process (clk)
+            type cnt_t is array (0 to D_CH-1) of natural;
+            variable rcnt : cnt_t := (others => 0);
+            variable wcnt : cnt_t := (others => 0);
+        begin
+            if rising_edge(clk) then
+                for i in 0 to D_CH-1 loop
+                    -- read channel
+                    d_rready(i) <= '0';
+                    d_rdata((i+1)*DW-1 downto i*DW) <= (others => '0');
+                    if d_rvalid(i) = '1' then
+                        if rcnt(i) >= MEM_LAT then
+                            d_rready(i) <= '1';
+                            d_rdata((i+1)*DW-1 downto i*DW) <= std_logic_vector(
+                                data_mem(to_integer(unsigned(d_raddr((i+1)*ADDR-1 downto i*ADDR)))));
+                        else
+                            rcnt(i) := rcnt(i) + 1;
+                        end if;
+                    else
+                        rcnt(i) := 0;
+                    end if;
+                    -- write channel: the write lands when the ack is raised
+                    d_wready(i) <= '0';
+                    if d_wvalid(i) = '1' then
+                        if wcnt(i) >= MEM_LAT then
+                            d_wready(i) <= '1';
+                            data_mem(to_integer(unsigned(d_waddr((i+1)*ADDR-1 downto i*ADDR)))) <=
+                                unsigned(d_wdata((i+1)*DW-1 downto i*DW));
+                        else
+                            wcnt(i) := wcnt(i) + 1;
+                        end if;
+                    else
+                        wcnt(i) := 0;
+                    end if;
+                end loop;
+            end if;
+        end process;
+    end generate;
 
     stim : process
         variable cycles : natural := 0;
@@ -195,6 +272,27 @@ begin
                 end loop;
                 report "  " & line_s;
             end loop;
+        end procedure;
+
+        -- Dump every pixel (input, DUT blur/threshold, reference blur/threshold) for
+        -- test/vhdl/view_image.py. One line per pixel: "i input blur thr blur_ref thr_ref".
+        procedure dump(fname : string) is
+            file f : text;
+            variable l : line;
+        begin
+            file_open(f, fname, write_mode);
+            write(l, string'("# tb_image W=" & integer'image(W) & " H=" & integer'image(H)));
+            writeline(f, l);
+            for i in 0 to NPIX - 1 loop
+                write(l, integer'image(i) & " " &
+                         integer'image(to_integer(data_mem(i))) & " " &
+                         integer'image(to_integer(data_mem(64 + i))) & " " &
+                         integer'image(to_integer(data_mem(128 + i))) & " " &
+                         integer'image(blur_ref(i)) & " " &
+                         integer'image(thresh_ref(i)));
+                writeline(f, l);
+            end loop;
+            file_close(f);
         end procedure;
     begin
         reset <= '1';
@@ -225,6 +323,7 @@ begin
 
         show("BLURRED IMAGE", 64);
         show("THRESHOLDED IMAGE", 128);
+        dump("image_dump.txt");
 
         for i in 0 to NPIX - 1 loop
             if to_integer(data_mem(64 + i)) /= blur_ref(i) then

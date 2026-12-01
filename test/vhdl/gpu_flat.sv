@@ -12,14 +12,16 @@ module gpu_flat #(
     parameter PROGRAM_MEM_DATA_BITS = 20,
     parameter PROGRAM_MEM_NUM_CHANNELS = 1,
     parameter NUM_CORES = 2,
-    parameter THREADS_PER_BLOCK = 4
+    parameter THREADS_PER_BLOCK = 4,
+    parameter THREAD_COUNT_BITS = 8,
+    parameter INSTR_CACHE_LINES = 32
 ) (
     input wire clk,
     input wire reset,
     input wire start,
     output wire done,
     input wire device_control_write_enable,
-    input wire [7:0] device_control_data,
+    input wire [THREAD_COUNT_BITS-1:0] device_control_data,
 
     output wire [PROGRAM_MEM_NUM_CHANNELS-1:0] program_mem_read_valid,
     output wire [PROGRAM_MEM_NUM_CHANNELS*PROGRAM_MEM_ADDR_BITS-1:0] program_mem_read_address,
@@ -64,7 +66,9 @@ module gpu_flat #(
         .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS),
         .PROGRAM_MEM_NUM_CHANNELS(PROGRAM_MEM_NUM_CHANNELS),
         .NUM_CORES(NUM_CORES),
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+        .THREAD_COUNT_BITS(THREAD_COUNT_BITS),
+        .INSTR_CACHE_LINES(INSTR_CACHE_LINES)
     ) u_gpu (
         .clk(clk), .reset(reset), .start(start), .done(done),
         .device_control_write_enable(device_control_write_enable),

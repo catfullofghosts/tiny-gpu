@@ -7,14 +7,15 @@
 module registers #(
     parameter THREADS_PER_BLOCK = 4,
     parameter THREAD_ID = 0,
-    parameter DATA_BITS = 8
+    parameter DATA_BITS = 8,
+    parameter BLOCK_ID_BITS = 8
 ) (
     input wire clk,
     input wire reset,
     input wire enable, // If current block has less threads then block size, some registers will be inactive
 
     // Kernel Execution
-    input reg [7:0] block_id,
+    input reg [BLOCK_ID_BITS-1:0] block_id,
 
     // State
     input reg [2:0] core_state,
@@ -34,16 +35,16 @@ module registers #(
     input reg [DATA_BITS-1:0] lsu_out,
 
     // Registers
-    output reg [7:0] rs,
-    output reg [7:0] rt,
-    output reg [7:0] rd_val // Rd read port (MAC accumulator)
+    output reg [DATA_BITS-1:0] rs,
+    output reg [DATA_BITS-1:0] rt,
+    output reg [DATA_BITS-1:0] rd_val // Rd read port (MAC accumulator)
 );
     localparam ARITHMETIC = 2'b00,
         MEMORY = 2'b01,
         CONSTANT = 2'b10;
 
     // 16 registers per thread (13 free registers and 3 read-only registers)
-    reg [7:0] registers[15:0];
+    reg [DATA_BITS-1:0] registers[15:0];
 
     always @(posedge clk) begin
         if (reset) begin
@@ -52,21 +53,21 @@ module registers #(
             rt <= 0;
             rd_val <= 0;
             // Initialize all free registers
-            registers[0] <= 8'b0;
-            registers[1] <= 8'b0;
-            registers[2] <= 8'b0;
-            registers[3] <= 8'b0;
-            registers[4] <= 8'b0;
-            registers[5] <= 8'b0;
-            registers[6] <= 8'b0;
-            registers[7] <= 8'b0;
-            registers[8] <= 8'b0;
-            registers[9] <= 8'b0;
-            registers[10] <= 8'b0;
-            registers[11] <= 8'b0;
-            registers[12] <= 8'b0;
+            registers[0] <= 0;
+            registers[1] <= 0;
+            registers[2] <= 0;
+            registers[3] <= 0;
+            registers[4] <= 0;
+            registers[5] <= 0;
+            registers[6] <= 0;
+            registers[7] <= 0;
+            registers[8] <= 0;
+            registers[9] <= 0;
+            registers[10] <= 0;
+            registers[11] <= 0;
+            registers[12] <= 0;
             // Initialize read-only registers
-            registers[13] <= 8'b0;              // %blockIdx
+            registers[13] <= 0;              // %blockIdx
             registers[14] <= THREADS_PER_BLOCK; // %blockDim
             registers[15] <= THREAD_ID;         // %threadIdx
         end else if (enable) begin 
@@ -80,8 +81,8 @@ module registers #(
                 rd_val <= registers[decoded_rd_address];
             end
 
-            // Store rd when core_state = UPDATE
-            if (core_state == 3'b110) begin 
+            // Store rd at the end of EXECUTE (alu_out is combinational, lsu_out is already latched)
+            if (core_state == 3'b101) begin 
                 // Only allow writing to R0 - R12
                 if (decoded_reg_write_enable && decoded_rd_address < 13) begin
                     case (decoded_reg_input_mux)
