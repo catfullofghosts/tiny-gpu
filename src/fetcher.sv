@@ -6,7 +6,7 @@
 // > Each core has it's own fetcher
 module fetcher #(
     parameter PROGRAM_MEM_ADDR_BITS = 8,
-    parameter PROGRAM_MEM_DATA_BITS = 16
+    parameter PROGRAM_MEM_DATA_BITS = 20
 ) (
     input wire clk,
     input wire reset,
@@ -23,7 +23,7 @@ module fetcher #(
 
     // Fetcher Output
     output reg [2:0] fetcher_state,
-    output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction,
+    output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction
 );
     localparam IDLE = 3'b000, 
         FETCHING = 3'b001, 

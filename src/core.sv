@@ -9,7 +9,7 @@ module core #(
     parameter DATA_MEM_ADDR_BITS = 8,
     parameter DATA_MEM_DATA_BITS = 8,
     parameter PROGRAM_MEM_ADDR_BITS = 8,
-    parameter PROGRAM_MEM_DATA_BITS = 16,
+    parameter PROGRAM_MEM_DATA_BITS = 20,
     parameter THREADS_PER_BLOCK = 4
 ) (
     input wire clk,
@@ -42,13 +42,15 @@ module core #(
     // State
     reg [2:0] core_state;
     reg [2:0] fetcher_state;
-    reg [15:0] instruction;
+    reg [PROGRAM_MEM_DATA_BITS-1:0] instruction;
 
     // Intermediate Signals
     reg [7:0] current_pc;
     wire [7:0] next_pc[THREADS_PER_BLOCK-1:0];
     reg [7:0] rs[THREADS_PER_BLOCK-1:0];
     reg [7:0] rt[THREADS_PER_BLOCK-1:0];
+    reg [2:0] nzp_val[THREADS_PER_BLOCK-1:0]; // per-thread NZP flags
+    reg [7:0] rd_val[THREADS_PER_BLOCK-1:0]; // current value of Rd (accumulator for MAC)
     reg [1:0] lsu_state[THREADS_PER_BLOCK-1:0];
     reg [7:0] lsu_out[THREADS_PER_BLOCK-1:0];
     wire [7:0] alu_out[THREADS_PER_BLOCK-1:0];
@@ -66,8 +68,9 @@ module core #(
     reg decoded_mem_write_enable;           // Enable writing to memory
     reg decoded_nzp_write_enable;           // Enable writing to NZP register
     reg [1:0] decoded_reg_input_mux;        // Select input to register
-    reg [1:0] decoded_alu_arithmetic_mux;   // Select arithmetic operation
-    reg decoded_alu_output_mux;             // Select operation in ALU
+    reg [3:0] decoded_alu_arithmetic_mux;   // Select arithmetic operation
+    reg decoded_alu_output_mux;
+    reg decoded_alu_use_imm;             // Select operation in ALU
     reg decoded_pc_mux;                     // Select source of next PC
     reg decoded_ret;
 
@@ -106,13 +109,14 @@ module core #(
         .decoded_reg_input_mux(decoded_reg_input_mux),
         .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux),
         .decoded_alu_output_mux(decoded_alu_output_mux),
+        .decoded_alu_use_imm(decoded_alu_use_imm),
         .decoded_pc_mux(decoded_pc_mux),
         .decoded_ret(decoded_ret)
     );
 
     // Scheduler
     scheduler #(
-        .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
+        .THREADS_PER_BLOCK(THREADS_PER_BLOCK)
     ) scheduler_instance (
         .clk(clk),
         .reset(reset),
@@ -140,8 +144,13 @@ module core #(
                 .core_state(core_state),
                 .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux),
                 .decoded_alu_output_mux(decoded_alu_output_mux),
+                .decoded_alu_use_imm(decoded_alu_use_imm),
+                .decoded_imm4(decoded_rt_address),
                 .rs(rs[i]),
                 .rt(rt[i]),
+                .rd_val(rd_val[i]),
+                .nzp(nzp_val[i]),
+                .decoded_nzp(decoded_nzp),
                 .alu_out(alu_out[i])
             );
 
@@ -171,7 +180,7 @@ module core #(
             registers #(
                 .THREADS_PER_BLOCK(THREADS_PER_BLOCK),
                 .THREAD_ID(i),
-                .DATA_BITS(DATA_MEM_DATA_BITS),
+                .DATA_BITS(DATA_MEM_DATA_BITS)
             ) register_instance (
                 .clk(clk),
                 .reset(reset),
@@ -187,7 +196,8 @@ module core #(
                 .alu_out(alu_out[i]),
                 .lsu_out(lsu_out[i]),
                 .rs(rs[i]),
-                .rt(rt[i])
+                .rt(rt[i]),
+                .rd_val(rd_val[i])
             );
 
             // Program Counter
@@ -205,7 +215,8 @@ module core #(
                 .decoded_pc_mux(decoded_pc_mux),
                 .alu_out(alu_out[i]),
                 .current_pc(current_pc),
-                .next_pc(next_pc[i])
+                .next_pc(next_pc[i]),
+                .nzp_out(nzp_val[i])
             );
         end
     endgenerate

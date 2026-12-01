@@ -35,7 +35,8 @@ module registers #(
 
     // Registers
     output reg [7:0] rs,
-    output reg [7:0] rt
+    output reg [7:0] rt,
+    output reg [7:0] rd_val // Rd read port (MAC accumulator)
 );
     localparam ARITHMETIC = 2'b00,
         MEMORY = 2'b01,
@@ -49,6 +50,7 @@ module registers #(
             // Empty rs, rt
             rs <= 0;
             rt <= 0;
+            rd_val <= 0;
             // Initialize all free registers
             registers[0] <= 8'b0;
             registers[1] <= 8'b0;
@@ -75,6 +77,7 @@ module registers #(
             if (core_state == 3'b011) begin 
                 rs <= registers[decoded_rs_address];
                 rt <= registers[decoded_rt_address];
+                rd_val <= registers[decoded_rd_address];
             end
 
             // Store rd when core_state = UPDATE

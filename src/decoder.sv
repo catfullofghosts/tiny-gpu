@@ -9,7 +9,7 @@ module decoder (
     input wire reset,
 
     input reg [2:0] core_state,
-    input reg [15:0] instruction,
+    input reg [19:0] instruction,
     
     // Instruction Signals
     output reg [3:0] decoded_rd_address,
@@ -24,24 +24,41 @@ module decoder (
     output reg decoded_mem_write_enable,           // Enable writing to memory
     output reg decoded_nzp_write_enable,           // Enable writing to NZP register
     output reg [1:0] decoded_reg_input_mux,        // Select input to register
-    output reg [1:0] decoded_alu_arithmetic_mux,   // Select arithmetic operation
-    output reg decoded_alu_output_mux,             // Select operation in ALU
+    output reg [3:0] decoded_alu_arithmetic_mux,   // Select arithmetic operation
+    output reg decoded_alu_output_mux,
+    output reg decoded_alu_use_imm,                // ALU operand B is the 4-bit immediate in the rt field,             // Select operation in ALU
     output reg decoded_pc_mux,                     // Select source of next PC
 
     // Return (finished executing thread)
     output reg decoded_ret
 );
-    localparam NOP = 4'b0000,
-        BRnzp = 4'b0001,
-        CMP = 4'b0010,
-        ADD = 4'b0011,
-        SUB = 4'b0100,
-        MUL = 4'b0101,
-        DIV = 4'b0110,
-        LDR = 4'b0111,
-        STR = 4'b1000,
-        CONST = 4'b1001,
-        RET = 4'b1111;
+    // Instruction format (20 bits): opcode[19:12] | rd[11:8] | rs[7:4] | rt[3:0]
+    localparam NOP = 8'h00,
+        BRnzp = 8'h01,
+        CMP = 8'h02,
+        ADD = 8'h03,
+        SUB = 8'h04,
+        MUL = 8'h05,
+        DIV = 8'h06,
+        LDR = 8'h07,
+        STR = 8'h08,
+        CONST = 8'h09,
+        RET = 8'h0F,
+        AND = 8'h10,
+        OR  = 8'h11,
+        XOR = 8'h12,
+        NOT = 8'h13,  // Rd = ~Rs (rt unused)
+        MIN = 8'h14,  // signed
+        MAX = 8'h15,  // signed
+        MAC = 8'h16,  // Rd = Rd + Rs * Rt
+        SHL = 8'h17,  // Rd = Rs << Rt[2:0]
+        SHR = 8'h18,  // logical
+        SAR = 8'h19,  // arithmetic
+        SHLI = 8'h1A, // Rd = Rs << #imm  (imm in rt field, 0-7)
+        SHRI = 8'h1B,
+        SARI = 8'h1C,
+        ADDI = 8'h1D, // Rd = Rs + #imm   (imm in rt field, signed -8..7)
+        MOV  = 8'h1E; // Rd = Rs
 
     always @(posedge clk) begin 
         if (reset) begin 
@@ -57,6 +74,7 @@ module decoder (
             decoded_reg_input_mux <= 0;
             decoded_alu_arithmetic_mux <= 0;
             decoded_alu_output_mux <= 0;
+            decoded_alu_use_imm <= 0;
             decoded_pc_mux <= 0;
             decoded_ret <= 0;
         end else begin 
@@ -77,11 +95,12 @@ module decoder (
                 decoded_reg_input_mux <= 0;
                 decoded_alu_arithmetic_mux <= 0;
                 decoded_alu_output_mux <= 0;
+                decoded_alu_use_imm <= 0;
                 decoded_pc_mux <= 0;
                 decoded_ret <= 0;
 
                 // Set the control signals for each instruction
-                case (instruction[15:12])
+                casez (instruction[19:12])
                     NOP: begin 
                         // no-op
                     end
@@ -100,17 +119,46 @@ module decoder (
                     SUB: begin 
                         decoded_reg_write_enable <= 1;
                         decoded_reg_input_mux <= 2'b00;
-                        decoded_alu_arithmetic_mux <= 2'b01;
+                        decoded_alu_arithmetic_mux <= 4'd1;
                     end
                     MUL: begin 
                         decoded_reg_write_enable <= 1;
                         decoded_reg_input_mux <= 2'b00;
-                        decoded_alu_arithmetic_mux <= 2'b10;
+                        decoded_alu_arithmetic_mux <= 4'd2;
                     end
                     DIV: begin 
                         decoded_reg_write_enable <= 1;
                         decoded_reg_input_mux <= 2'b00;
-                        decoded_alu_arithmetic_mux <= 2'b11;
+                        decoded_alu_arithmetic_mux <= 4'd3;
+                    end
+                    // SEL: opcodes 0x20-0x27, low 3 opcode bits are the NZP mask
+                    // Rd = ((nzp & mask) != 0) ? Rs : Rt
+                    8'b00100???: begin
+                        decoded_reg_write_enable <= 1;
+                        decoded_reg_input_mux <= 2'b00;
+                        decoded_alu_arithmetic_mux <= 4'd15;
+                        decoded_nzp <= instruction[14:12];
+                    end
+                    AND, OR, XOR, NOT, MIN, MAX, MAC, SHL, SHR, SAR, SHLI, SHRI, SARI, ADDI, MOV: begin
+                        decoded_reg_write_enable <= 1;
+                        decoded_reg_input_mux <= 2'b00;
+                        case (instruction[19:12])
+                            AND: decoded_alu_arithmetic_mux <= 4'd4;
+                            OR:  decoded_alu_arithmetic_mux <= 4'd5;
+                            XOR: decoded_alu_arithmetic_mux <= 4'd6;
+                            NOT: decoded_alu_arithmetic_mux <= 4'd7;
+                            MIN: decoded_alu_arithmetic_mux <= 4'd8;
+                            MAX: decoded_alu_arithmetic_mux <= 4'd9;
+                            MAC: decoded_alu_arithmetic_mux <= 4'd10;
+                            SHL, SHLI: decoded_alu_arithmetic_mux <= 4'd11;
+                            SHR, SHRI: decoded_alu_arithmetic_mux <= 4'd12;
+                            SAR, SARI: decoded_alu_arithmetic_mux <= 4'd13;
+                            ADDI:      decoded_alu_arithmetic_mux <= 4'd0;
+                            MOV:       decoded_alu_arithmetic_mux <= 4'd14;
+                        endcase
+                        if (instruction[19:12] == SHLI || instruction[19:12] == SHRI ||
+                            instruction[19:12] == SARI || instruction[19:12] == ADDI)
+                            decoded_alu_use_imm <= 1;
                     end
                     LDR: begin 
                         decoded_reg_write_enable <= 1;

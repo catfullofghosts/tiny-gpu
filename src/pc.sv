@@ -29,9 +29,13 @@ module pc #(
 
     // Current & Next PCs
     input reg [PROGRAM_MEM_ADDR_BITS-1:0] current_pc,
-    output reg [PROGRAM_MEM_ADDR_BITS-1:0] next_pc
+    output reg [PROGRAM_MEM_ADDR_BITS-1:0] next_pc,
+
+    // This thread's NZP flags (used by SEL)
+    output wire [2:0] nzp_out
 );
     reg [2:0] nzp;
+    assign nzp_out = nzp;
 
     always @(posedge clk) begin
         if (reset) begin
