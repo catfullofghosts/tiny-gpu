@@ -37,6 +37,7 @@ architecture sim of tb_vec3 is
     type prog_t is array (natural range <>) of std_logic_vector(PW-1 downto 0);
     type mat_t  is array (0 to 2, 0 to 2) of integer;
     type mem_t  is array (0 to 255) of signed(DW-1 downto 0);
+    type integer_vector is array (natural range <>) of integer;
 
     constant M : mat_t := ((15, -20, 0), (12, 9, -20), (16, 12, 15));
 
