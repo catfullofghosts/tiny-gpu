@@ -29,6 +29,7 @@ module scheduler #(
     // Memory Access State
     input wire fetch_ready,   // instruction for current_pc is available (cache hit or fetch finished)
     input reg [1:0] lsu_state [THREADS_PER_BLOCK-1:0],
+    input wire exec_ready,    // ALU result is final (multi-cycle MUL/MAC/DIV hold EXECUTE until then)
 
     // Current & Next PC
     output reg [PROGRAM_MEM_ADDR_BITS-1:0] current_pc,
@@ -87,8 +88,8 @@ module scheduler #(
                         core_state <= EXECUTE;
                     end
                 end
-                EXECUTE: begin
-                    if (decoded_ret) begin 
+                EXECUTE: if (exec_ready) begin
+                    if (decoded_ret) begin
                         // If we reach a RET instruction, this block is done executing
                         done <= 1;
                         core_state <= DONE;

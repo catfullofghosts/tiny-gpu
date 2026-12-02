@@ -46,6 +46,7 @@ module core #(
     reg [2:0] core_state;
     wire fetch_ready;
     reg [PROGRAM_MEM_DATA_BITS-1:0] instruction;
+    wire [PROGRAM_MEM_DATA_BITS-1:0] instruction_next;   // decoded and registered below
 
     // Intermediate Signals
     localparam IMM_BITS = PROGRAM_MEM_DATA_BITS - 12;
@@ -58,7 +59,8 @@ module core #(
     reg [1:0] lsu_state[THREADS_PER_BLOCK-1:0];
     reg [DATA_MEM_DATA_BITS-1:0] lsu_out[THREADS_PER_BLOCK-1:0];
     wire [DATA_MEM_DATA_BITS-1:0] alu_out[THREADS_PER_BLOCK-1:0];
-    
+    wire [THREADS_PER_BLOCK-1:0] alu_ready;   // multi-cycle ALU ops (MUL/MAC/DIV) hold EXECUTE until ready
+
     // Decoded Instruction Signals
     reg [3:0] decoded_rd_address;
     reg [3:0] decoded_rs_address;
@@ -98,30 +100,84 @@ module core #(
         .mem_read_data(program_mem_read_data),
         .fetcher_state(),
         .fetch_ready(fetch_ready),
-        .instruction(instruction) 
+        .instruction(instruction),
+        .instruction_next(instruction_next)
     );
 
-    // Decoder
+    // Decoder (combinational) fed with the NEXT instruction, then registered. The registered
+    // signals equal decoder(instruction) in every cycle, but the decode logic is no longer on
+    // the paths from the instruction register into the LSUs / memory controller / ALUs.
+    wire [3:0] decoded_rd_address_c;
+    wire [3:0] decoded_rs_address_c;
+    wire [3:0] decoded_rt_address_c;
+    wire [2:0] decoded_nzp_c;
+    wire [IMM_BITS-1:0] decoded_immediate_c;
+    wire decoded_reg_write_enable_c;
+    wire decoded_mem_read_enable_c;
+    wire decoded_mem_write_enable_c;
+    wire decoded_nzp_write_enable_c;
+    wire [1:0] decoded_reg_input_mux_c;
+    wire [3:0] decoded_alu_arithmetic_mux_c;
+    wire decoded_alu_output_mux_c;
+    wire decoded_alu_use_imm_c;
+    wire decoded_pc_mux_c;
+    wire decoded_ret_c;
     decoder #(
         .PROGRAM_MEM_DATA_BITS(PROGRAM_MEM_DATA_BITS)
     ) decoder_instance (
-        .instruction(instruction),
-        .decoded_rd_address(decoded_rd_address),
-        .decoded_rs_address(decoded_rs_address),
-        .decoded_rt_address(decoded_rt_address),
-        .decoded_nzp(decoded_nzp),
-        .decoded_immediate(decoded_immediate),
-        .decoded_reg_write_enable(decoded_reg_write_enable),
-        .decoded_mem_read_enable(decoded_mem_read_enable),
-        .decoded_mem_write_enable(decoded_mem_write_enable),
-        .decoded_nzp_write_enable(decoded_nzp_write_enable),
-        .decoded_reg_input_mux(decoded_reg_input_mux),
-        .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux),
-        .decoded_alu_output_mux(decoded_alu_output_mux),
-        .decoded_alu_use_imm(decoded_alu_use_imm),
-        .decoded_pc_mux(decoded_pc_mux),
-        .decoded_ret(decoded_ret)
+        .instruction(instruction_next),
+        .decoded_rd_address(decoded_rd_address_c),
+        .decoded_rs_address(decoded_rs_address_c),
+        .decoded_rt_address(decoded_rt_address_c),
+        .decoded_nzp(decoded_nzp_c),
+        .decoded_immediate(decoded_immediate_c),
+        .decoded_reg_write_enable(decoded_reg_write_enable_c),
+        .decoded_mem_read_enable(decoded_mem_read_enable_c),
+        .decoded_mem_write_enable(decoded_mem_write_enable_c),
+        .decoded_nzp_write_enable(decoded_nzp_write_enable_c),
+        .decoded_reg_input_mux(decoded_reg_input_mux_c),
+        .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux_c),
+        .decoded_alu_output_mux(decoded_alu_output_mux_c),
+        .decoded_alu_use_imm(decoded_alu_use_imm_c),
+        .decoded_pc_mux(decoded_pc_mux_c),
+        .decoded_ret(decoded_ret_c)
     );
+
+    always @(posedge clk) begin
+        if (reset) begin
+            decoded_rd_address <= 0;
+            decoded_rs_address <= 0;
+            decoded_rt_address <= 0;
+            decoded_nzp <= 0;
+            decoded_immediate <= 0;
+            decoded_reg_write_enable <= 0;
+            decoded_mem_read_enable <= 0;
+            decoded_mem_write_enable <= 0;
+            decoded_nzp_write_enable <= 0;
+            decoded_reg_input_mux <= 0;
+            decoded_alu_arithmetic_mux <= 0;
+            decoded_alu_output_mux <= 0;
+            decoded_alu_use_imm <= 0;
+            decoded_pc_mux <= 0;
+            decoded_ret <= 0;
+        end else begin
+            decoded_rd_address <= decoded_rd_address_c;
+            decoded_rs_address <= decoded_rs_address_c;
+            decoded_rt_address <= decoded_rt_address_c;
+            decoded_nzp <= decoded_nzp_c;
+            decoded_immediate <= decoded_immediate_c;
+            decoded_reg_write_enable <= decoded_reg_write_enable_c;
+            decoded_mem_read_enable <= decoded_mem_read_enable_c;
+            decoded_mem_write_enable <= decoded_mem_write_enable_c;
+            decoded_nzp_write_enable <= decoded_nzp_write_enable_c;
+            decoded_reg_input_mux <= decoded_reg_input_mux_c;
+            decoded_alu_arithmetic_mux <= decoded_alu_arithmetic_mux_c;
+            decoded_alu_output_mux <= decoded_alu_output_mux_c;
+            decoded_alu_use_imm <= decoded_alu_use_imm_c;
+            decoded_pc_mux <= decoded_pc_mux_c;
+            decoded_ret <= decoded_ret_c;
+        end
+    end
 
     // Scheduler
     scheduler #(
@@ -137,6 +193,7 @@ module core #(
         .decoded_mem_write_enable(decoded_mem_write_enable),
         .decoded_ret(decoded_ret),
         .lsu_state(lsu_state),
+        .exec_ready(alu_ready[0]),   // fixed-latency ops: thread 0 (always enabled) speaks for all
         .current_pc(current_pc),
         .next_pc(next_pc),
         .done(done)
@@ -150,6 +207,10 @@ module core #(
             alu #(
                 .DATA_BITS(DATA_MEM_DATA_BITS)
             ) alu_instance (
+                .clk(clk),
+                .reset(reset),
+                .core_state(core_state),
+                .alu_ready(alu_ready[i]),
                 .decoded_alu_arithmetic_mux(decoded_alu_arithmetic_mux),
                 .decoded_alu_output_mux(decoded_alu_output_mux),
                 .decoded_alu_use_imm(decoded_alu_use_imm),
@@ -206,6 +267,7 @@ module core #(
                 .decoded_rt_address(decoded_rt_address),
                 .decoded_immediate(decoded_immediate_ext),
                 .alu_out(alu_out[i]),
+                .alu_ready(alu_ready[i]),
                 .lsu_out(lsu_out[i]),
                 .rs(rs[i]),
                 .rt(rt[i]),

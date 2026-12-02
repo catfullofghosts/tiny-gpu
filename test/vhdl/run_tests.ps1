@@ -20,6 +20,11 @@ $tests = @(
     @{n="image";        top="tb_image"; g=@()},
     @{n="image lat10";  top="tb_image"; g=@("MEM_LAT=10","PROG_LAT=10")},
     @{n="image lat30";  top="tb_image"; g=@("MEM_LAT=30","PROG_LAT=30")},
+    @{n="vec3";         top="tb_vec3";  g=@()},
+    @{n="vec3 lat10";   top="tb_vec3";  g=@("MEM_LAT=10","PROG_LAT=10")},
+    @{n="div 32-bit";   top="tb_div";   g=@("DW=32")},
+    @{n="div 16-bit";   top="tb_div";   g=@("DW=16")},
+    @{n="div lat10";    top="tb_div";   g=@("DW=32","MEM_LAT=10","PROG_LAT=10")},
     @{n="wide";         top="tb_wide";  g=@()}
 )
 
@@ -31,7 +36,7 @@ Push-Location $build
 $fail = 0
 try {
     $o = & "$bin\xvlog.bat" -sv @src "$root\test\vhdl\gpu_flat.sv" | Out-String;  Test-ToolOutput xvlog $o
-    $o = & "$bin\xvhdl.bat" -2008 "$root\test\vhdl\tb_gpu.vhd" "$root\test\vhdl\tb_image.vhd" "$root\test\vhdl\tb_wide.vhd" | Out-String; Test-ToolOutput xvhdl $o
+    $o = & "$bin\xvhdl.bat" -2008 "$root\test\vhdl\tb_gpu.vhd" "$root\test\vhdl\tb_image.vhd" "$root\test\vhdl\tb_wide.vhd" "$root\test\vhdl\tb_vec3.vhd" "$root\test\vhdl\tb_div.vhd" | Out-String; Test-ToolOutput xvhdl $o
     foreach ($t in $tests) {
         $snap = "sim_" + ($t.n -replace '\W','_')
         $gargs = @(); foreach ($g in $t.g) { $gargs += @("-generic_top", ("`"" + $g + "`"")) }

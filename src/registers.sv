@@ -32,6 +32,7 @@ module registers #(
 
     // Thread Unit Outputs
     input reg [DATA_BITS-1:0] alu_out,
+    input wire alu_ready,   // alu_out is final (multi-cycle ops keep EXECUTE open until then)
     input reg [DATA_BITS-1:0] lsu_out,
 
     // Registers
@@ -82,7 +83,7 @@ module registers #(
             end
 
             // Store rd at the end of EXECUTE (alu_out is combinational, lsu_out is already latched)
-            if (core_state == 3'b101) begin 
+            if (core_state == 3'b101 && alu_ready) begin
                 // Only allow writing to R0 - R12
                 if (decoded_reg_write_enable && decoded_rd_address < 13) begin
                     case (decoded_reg_input_mux)

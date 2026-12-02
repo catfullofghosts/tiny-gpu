@@ -30,7 +30,8 @@ module fetcher #(
     // Fetcher Output
     output reg [2:0] fetcher_state,
     output wire fetch_ready,      // instruction for current_pc is (or is becoming) available
-    output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction
+    output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction,
+    output reg [PROGRAM_MEM_DATA_BITS-1:0] instruction_next   // value `instruction` takes after this clock edge
 );
     localparam IDLE = 3'b000, 
         FETCHING = 3'b001, 
@@ -51,6 +52,17 @@ module fetcher #(
     // The scheduler can leave FETCH when we hit in the cache, or once a miss has been filled
     assign fetch_ready = (fetcher_state == IDLE && hit) || (fetcher_state == FETCHED);
 
+    // The instruction register's next value, exposed so the core can decode it and register the
+    // decoded control signals on the same edge (decode is then off the REQUEST-cycle paths).
+    always @* begin
+        instruction_next = instruction;
+        case (fetcher_state)
+            IDLE:     if (core_state == 3'b001 && hit) instruction_next = cache_data[index];  // 1-cycle fetch
+            FETCHING: if (mem_read_ready) instruction_next = mem_read_data;                   // miss filled
+            default: ;
+        endcase
+    end
+
     always @(posedge clk) begin
         if (reset) begin
             fetcher_state <= IDLE;
@@ -58,12 +70,13 @@ module fetcher #(
             mem_read_address <= 0;
             instruction <= {PROGRAM_MEM_DATA_BITS{1'b0}};
         end else begin
+            instruction <= instruction_next;
             case (fetcher_state)
                 IDLE: begin
                     // Start fetching when core_state = FETCH
                     if (core_state == 3'b001) begin
                         if (hit) begin
-                            instruction <= cache_data[index];   // 1-cycle fetch
+                            // instruction loads from the cache (see instruction_next)
                         end else begin
                             fetcher_state <= FETCHING;
                             mem_read_valid <= 1;
@@ -75,7 +88,6 @@ module fetcher #(
                     // Wait for response from program memory
                     if (mem_read_ready) begin
                         fetcher_state <= FETCHED;
-                        instruction <= mem_read_data; // Store the instruction when received
                         mem_read_valid <= 0;
                         cache_data[index] <= mem_read_data;
                         cache_tag[index] <= tag;
